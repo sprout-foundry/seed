@@ -17,7 +17,7 @@ Entry: `Agent.Run(ctx, query)` → `ConversationHandler.ProcessQuery()` → `run
    c. **Token estimate** — Call `provider.EstimateTokens()`.
    d. **OnIteration callback** — Fire if configured (panic-safe).
    e. **Compaction** — If token estimate exceeds context window, compact messages and re-estimate. Publish `compaction` event.
-   f. **Compute max_tokens** — From `Options.MaxTokens` or derived from context window minus prompt tokens (with 256-token safety buffer).
+   f. **Compute max_tokens** — From `Options.MaxTokens`, or `CalculateOutputBudget` over the window and the estimate, held under the provider's reported output limit (see compaction.md). The call's reasoning effort comes from `Options.CallReasoning` when set.
    g. **Chat call** — Call LLM via `chatFn` (with retry/backoff for transient/rate-limit errors; fail fast on auth/context-overflow).
    h. **Zero-choice guard** — Return `ErrZeroChoices` if provider returns no choices.
    i. **Add assistant message to state** — Before finish-reason dispatch, so continuation paths have it in history.

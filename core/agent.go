@@ -130,12 +130,16 @@ func (rc RetryConfig) JitterOrDefault() float64 {
 
 // Options configures an Agent.
 type Options struct {
-	Provider       Provider     // required — LLM communication
-	Executor       ToolExecutor // required — tool execution
-	UI             UI           // nil = headless
-	SystemPrompt   string       // empty = minimal default for testing
-	MaxIterations  int          // 0 = unlimited
-	MaxTokens      int          // 0 = use provider default
+	Provider      Provider     // required — LLM communication
+	Executor      ToolExecutor // required — tool execution
+	UI            UI           // nil = headless
+	SystemPrompt  string       // empty = minimal default for testing
+	MaxIterations int          // 0 = unlimited
+	MaxTokens     int          // 0 = use provider default
+	// CallReasoning names each model call's reasoning effort from what the
+	// call is for (see CallInfo); "" leaves the provider's setting. nil sends
+	// none.
+	CallReasoning  func(CallInfo) string
 	Debug          bool
 	EventPublisher EventPublisher // nil = no events
 	// OnIteration is an optional callback invoked synchronously at the start of
@@ -258,6 +262,7 @@ type Agent struct {
 	systemPrompt   string
 	maxIterations  int
 	maxTokens      int
+	callReasoning  func(CallInfo) string
 	debug          bool
 	eventPublisher EventPublisher
 
@@ -395,6 +400,7 @@ func NewAgent(opts Options) (*Agent, error) {
 		systemPrompt:               systemPrompt,
 		maxIterations:              opts.MaxIterations,
 		maxTokens:                  opts.MaxTokens,
+		callReasoning:              opts.CallReasoning,
 		debug:                      opts.Debug,
 		eventPublisher:             ep,
 		state:                      st,

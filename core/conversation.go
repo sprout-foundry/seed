@@ -379,51 +379,20 @@ func (ch *ConversationHandler) runLoop(ctx context.Context, query string, debugN
 		messages = ch.removeOrphanedToolResults(messages)
 		messages = reorderToolResultsForThreading(messages)
 
-		// Compute max_tokens for the completion.
-		//
-		// Math:
-		//   1. If caller set an explicit MaxTokens, honor it.
-		//   2. Otherwise derive from `ContextSize - estimate - safetyBuffer`
-		//      where safetyBuffer = max(estimate * estimateErrorFraction,
-		//      minSafetyBuffer). This scales with prompt size so larger
-		//      prompts get larger absolute headroom (where they need it,
-		//      because the 4-chars-per-token estimator's error band is
-		//      proportional to prompt size).
-		//   3. Cap the derived value at MaxOutputTokens (provider-reported)
-		//      or defaultMaxOutputCap when the provider didn't report one.
-		//      Avoids "asked for 190k tokens on a 200k context with a tiny
-		//      prompt" requests that some providers reject as malformed.
-		//   4. Floor at 1 so we never send max_tokens=0 (which means
-		//      "unlimited" on some providers — wrong direction).
+		// An explicit MaxTokens wins; otherwise the output budget for what is
+		// left of the window, held under the model's own output limit, or
+		// DefaultMaxRequestOutputTokens when it reports none.
 		maxTokens := ch.agent.maxTokens
 		if maxTokens <= 0 && contextSize > 0 && tokenEstimate > 0 {
-			const (
-				estimateErrorFraction = 0.10 // assume tokenizer estimate may be off by up to 10%
-				minSafetyBuffer       = 1024 // never reserve less than this, even for tiny prompts
-				defaultMaxOutputCap   = 16384
-			)
-			buffer := int(float64(tokenEstimate) * estimateErrorFraction)
-			if buffer < minSafetyBuffer {
-				buffer = minSafetyBuffer
+			maxTokens, _ = CalculateOutputBudget(contextSize, tokenEstimate)
+			limit := ch.agent.provider.Info().MaxOutputTokens
+			if limit <= 0 {
+				limit = DefaultMaxRequestOutputTokens
 			}
-			derived := contextSize - tokenEstimate - buffer
-
-			// Cap at the model's stated max output (or a sensible default
-			// when unreported). Without this, on a 200k-context model with
-			// 5k of prompt we'd request 194k of output — most providers
-			// don't accept that.
-			cap := ch.agent.provider.Info().MaxOutputTokens
-			if cap <= 0 {
-				cap = defaultMaxOutputCap
+			maxTokens = min(maxTokens, limit)
+			if maxTokens < 1 {
+				maxTokens = 1
 			}
-			if derived > cap {
-				derived = cap
-			}
-
-			if derived < 1 {
-				derived = 1
-			}
-			maxTokens = derived
 		}
 
 		// Diagnostic pre-send validation. The threading reorder inside
@@ -437,10 +406,15 @@ func (ch *ConversationHandler) runLoop(ctx context.Context, query string, debugN
 		ch.maybeCaptureThreadingDiagnostics(messages, iter, DiagnosticTriggerPreSendValidation, nil)
 
 		// Send to LLM
+		var reasoning string
+		if ch.agent.callReasoning != nil {
+			reasoning = ch.agent.callReasoning(callInfoFor(iter, messages))
+		}
 		resp, err := chatFn(ctx, &ChatRequest{
 			Messages:  messages,
 			Tools:     ch.agent.executor.GetTools(),
 			MaxTokens: maxTokens,
+			Reasoning: reasoning,
 		}, iter)
 		if err != nil {
 			ch.agent.debugLog("[!!] Chat error: %v\n", err)

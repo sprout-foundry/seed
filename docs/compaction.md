@@ -307,25 +307,50 @@ inconsistent comparison.
 
 ## max_tokens math
 
-When deriving `max_tokens` for the provider request
-(`conversation.go`):
+An explicit `Options.MaxTokens` wins. Otherwise each call asks for
+`CalculateOutputBudget(contextSize, tokenEstimate)` (`core/output_budget.go`),
+held under the provider's reported `MaxOutputTokens`, or
+`DefaultMaxRequestOutputTokens` (64,000) when it reports none:
 
-```
-maxTokens = ContextSize − estimate(prompt) − safetyBuffer
-safetyBuffer = max(estimate × 0.10, 1024 floor)
-maxTokens = min(maxTokens, ProviderInfo.MaxOutputTokens || 16384)
-maxTokens = max(maxTokens, 1)
-```
+- **Reserve for the estimate's error:** `min(30% of the input, 40% of the
+  space left)`. The heuristic runs low on tool-heavy prompts and high on
+  prose, so the reserve yields as the window fills instead of eating the
+  reply.
+- **Cushion:** `max(5% of the window, 2,000)` for output-side slop.
+- **Floor:** `MinOutputTokens` (16,384): a reasoning turn needs its thinking,
+  one tool-call batch and prose. The floor holds even near the window's edge
+  (a rejected request is recovered by the overflow path, which beats a turn
+  cut off at a few thousand tokens); a window at or below the floor gets the
+  space left instead.
+- **Estimate fills the window:** the budget is the space left as estimated
+  (`ok` false), and the provider owns the real limit.
 
-- **Proportional buffer (10%)**: the rough estimator can be off by
-  ~10% for code-heavy or non-English content. Scaling the buffer with
-  the prompt keeps absolute headroom realistic where it needs to be.
-- **1024 floor**: tiny prompts still need *some* margin for the
-  model's response budget.
-- **MaxOutputTokens cap**: on large-context models with empty
-  conversations the derived value would be hundreds of thousands of
-  tokens — providers often reject those requests as malformed. Cap at
-  the model's stated max-output (when known) or 16k by default.
+`CalculateOutputBudgetAnchored` is the same when part of the input is a
+provider's measured prompt count: the reserve applies to the estimated part
+only.
+
+## Compaction budget
+
+`CompactionBudgetFor(contextLimit, profileTrigger, ceiling)`
+(`core/compaction_budget.go`) gives `CompactionTriggerFraction`,
+`CompactionSettleMargin` and `ContinuationCompaction` for a window:
+
+- **Trigger:** the lowest, as token counts, of the window share (0.70, or a
+  lower profile fraction; never above `1 - max(estimate error, output
+  reservations)`), the edge `window - MinOutputTokens` (so the output floor
+  still fits the window; skipped for windows at or below the floor), and the
+  ceiling (`DefaultCompactionCeilingTokens`, 300K, unless given). A context
+  cap is the window here, so a cap below the ceiling binds first.
+- **Settle margin:** 30% of the trigger, so a compaction buys a long stretch
+  of work before the next one.
+- **Continuation:** a target of `min(24K, trigger/2)` with a summary of
+  `min(6K, target/4)`; none when the target would be under 8K.
+
+## Per-call reasoning
+
+`Options.CallReasoning` names each call's reasoning effort from a `CallInfo`:
+its iteration and the tools whose results it reads (none when it answers the
+person's message). The effort goes on `ChatRequest.Reasoning`; nil sends none.
 
 ## Meta-compaction (archive of old summaries)
 

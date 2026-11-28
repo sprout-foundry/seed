@@ -21,7 +21,7 @@ Package: `github.com/sprout-foundry/seed`
 Defined in `core/types.go` and `core/state.go`.
 
 - **`Agent`** (`core/agent.go`) — Entry point. Holds provider, executor, UI, event bus, state, output manager, fallback parser, normalizer, validator, optimizer. Created via `NewAgent(Options)`.
-- **`Options`** (`core/agent.go`) — Configuration struct for `NewAgent`. Required: `Provider`, `Executor`. Optional: `UI`, `SystemPrompt`, `MaxIterations`, `MaxTokens`, `Debug`, `EventPublisher`, `OnIteration`, `Optimizer`, `RetryConfig`, `InitialMessages`, `DisableFallbackParser`, `DisableValidator`, `DisableNormalizer`, `OnCheckpoint`.
+- **`Options`** (`core/agent.go`) — Configuration struct for `NewAgent`. Required: `Provider`, `Executor`. Optional: `UI`, `SystemPrompt`, `MaxIterations`, `MaxTokens`, `CallReasoning`, `Debug`, `EventPublisher`, `OnIteration`, `Optimizer`, `RetryConfig`, `InitialMessages`, `DisableFallbackParser`, `DisableValidator`, `DisableNormalizer`, `OnCheckpoint`.
 - **`State`** (`core/state.go`) — Thread-safe conversation state. Tracks message history, token counts (prompt/completion/total), cost, session ID, and turn checkpoints. Supports `ExportState()` / `ImportState()` for serialization.
 - **`Message`** (`core/types.go`) — Single conversation message. Fields: `Role`, `Content`, `ReasoningContent`, `ToolCallID`, `ToolCalls`, `Images`, `Meta`.
 - **`Tool`** (`core/types.go`) — Tool definition matching OpenAI function-calling wire format. Contains `Type` and `Function` (name, description, parameters).
