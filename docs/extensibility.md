@@ -106,3 +106,12 @@ Transient message injection for one-shot guidance:
 - **`Interrupt()` / `ResetInterrupt()`**: external cancellation via independent `interruptCtx`, mutex-protected, auto-reset at each `Run()` call.
 - **`Agent.Checkpoints()`**: delegates to `State.GetCheckpoints()`, returning a copy of all recorded `TurnCheckpoint` structs.
 - **Async checkpoint recording**: `finalize()` calls `RecordTurnCheckpointAsync()` — non-blocking, with 5s timeout fallback and panic-safe `OnCheckpoint` callback.
+
+## Repeat notes
+
+`core.NewRepeatNotes(executor)` wraps a tool executor so a call repeated with
+the same arguments in one run (tool name without its channel suffix, arguments
+with whitespace runs collapsed) gets `RepeatNote` before its result from the
+third time on, saying when the output is byte-identical to the last. It only
+notes: it never refuses a call or ends the run. A new wrapper is a fresh count,
+so build one per run.
