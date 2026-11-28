@@ -45,13 +45,12 @@ func buildCompactionFixture(openingPrompt string) []Message {
 	return msgs
 }
 
-// TestCompactWithLLMSummary_AnchorDemoted is the regression test for the
-// "original prompt reanchoring" bug. Before the fix, the first user message
-// was copied verbatim into the compacted message list, so the model would
-// occasionally treat the original (now-stale) request as a fresh instruction
-// after compaction. The fix demotes that message to a past-tense historical
-// stub. This test fails on the pre-fix code and passes on the post-fix code.
-func TestCompactWithLLMSummary_AnchorDemoted(t *testing.T) {
+// TestCompactWithLLMSummary_AnchorPreserved verbatim is the regression test
+// for the bug where the original opening prompt was demoted to a past-tense
+// stub and a bounded excerpt, losing the only durable record of what the
+// session was asked to do. The first user message is now pinned verbatim
+// through the structural compaction path.
+func TestCompactWithLLMSummary_AnchorPreserved(t *testing.T) {
 	const openingPrompt = "Refactor the authentication module to use JWT tokens."
 	msgs := buildCompactionFixture(openingPrompt)
 
@@ -65,68 +64,34 @@ func TestCompactWithLLMSummary_AnchorDemoted(t *testing.T) {
 		t.Fatalf("expected first message to be system, got role=%q", res.Messages[0].Role)
 	}
 
-	// The anchored user message must be present in user-role slot 1, but
-	// it must NOT contain the opening prompt verbatim — it should be the
-	// demoted historical stub instead.
+	// The anchored user message must be present in user-role slot 1, verbatim.
 	if res.Messages[1].Role != "user" {
-		t.Fatalf("expected demoted-anchor user message at index 1, got role=%q", res.Messages[1].Role)
+		t.Fatalf("expected anchored user message at index 1, got role=%q", res.Messages[1].Role)
 	}
-	anchorUser := res.Messages[1].Content
-	if anchorUser == openingPrompt {
-		t.Errorf("anchor still contains the opening prompt verbatim — bug not fixed")
-	}
-	if !strings.Contains(anchorUser, "Earlier session context") {
-		t.Errorf("expected demoted anchor to carry 'Earlier session context' marker, got: %q", anchorUser)
-	}
-	if !strings.Contains(anchorUser, "refer to those for the current task state") {
-		t.Errorf("expected demoted anchor to redirect attention to recent messages, got: %q", anchorUser)
-	}
-	// The opening prompt text may appear inside the stub as a quoted excerpt;
-	// that is fine. What must NOT happen is the user-role slot containing
-	// only the bare opening prompt with no historical framing.
-
-	// The anchored assistant reply must also be demoted (not the original
-	// "I'll start by exploring the codebase").
-	if res.Messages[2].Role != "assistant" {
-		t.Fatalf("expected demoted-anchor assistant at index 2, got role=%q", res.Messages[2].Role)
-	}
-	if !strings.Contains(res.Messages[2].Content, "Acknowledged") {
-		t.Errorf("expected demoted-anchor assistant stub, got: %q", res.Messages[2].Content)
+	if res.Messages[1].Content != openingPrompt {
+		t.Errorf("expected anchor user message verbatim, got %q", res.Messages[1].Content)
 	}
 
-	// Sanity: the recent 24 messages should still be at the tail, verbatim.
+	// The anchored assistant reply is still demoted (not the brief), and the
+	// recent tail is preserved verbatim.
 	tail := res.Messages[len(res.Messages)-StructuralRecentToKeep:]
 	if tail[0].Content != "recent user turn about a different topic" {
 		t.Errorf("expected recent window preserved verbatim; first recent msg = %q", tail[0].Content)
 	}
 }
 
-// TestDemoteAnchorUserMessage_TruncatesLongPrompts ensures the excerpt
-// stays bounded so a very long opening prompt does not dominate the
-// historical stub slot.
-func TestDemoteAnchorUserMessage_TruncatesLongPrompts(t *testing.T) {
-	long := strings.Repeat("a", 1000)
-	out := demoteAnchorUserMessage(long)
-	if !strings.Contains(out, "…") {
-		t.Errorf("expected truncation marker '…' in long-prompt demotion, got: %q", out)
+// TestCompactWithLLMSummary_AnchorPreservedLongPrompt verifies the brief is
+// kept verbatim even when it is far beyond any excerpt bound — a task run's
+// opening brief is the job and must not be truncated.
+func TestCompactWithLLMSummary_AnchorPreservedLongPrompt(t *testing.T) {
+	long := strings.Repeat("a", 5000)
+	msgs := buildCompactionFixture(long)
+	res := CompactWithLLMSummary(context.Background(), msgs, stubSummarizer("- did some work"))
+	if res.Strategy == "none" {
+		t.Fatalf("expected compaction to fire on %d messages, got Strategy=none", len(msgs))
 	}
-	if len(out) > 600 {
-		t.Errorf("demoted stub should stay bounded; got %d chars", len(out))
-	}
-}
-
-// TestDemoteAnchorUserMessage_PreservesShortPromptsAsExcerpt confirms the
-// short prompt is quoted verbatim inside the historical framing (so the
-// model still knows what was originally asked, just contextualized as
-// history).
-func TestDemoteAnchorUserMessage_PreservesShortPromptsAsExcerpt(t *testing.T) {
-	const prompt = "Add unit tests for the parser."
-	out := demoteAnchorUserMessage(prompt)
-	if !strings.Contains(out, prompt) {
-		t.Errorf("expected short opening prompt to appear as a quoted excerpt, got: %q", out)
-	}
-	if !strings.Contains(out, "Earlier session context") {
-		t.Errorf("expected historical framing wrapper, got: %q", out)
+	if res.Messages[1].Content != long {
+		t.Errorf("expected long anchor verbatim (%d chars), got %d chars", len(long), len(res.Messages[1].Content))
 	}
 }
 

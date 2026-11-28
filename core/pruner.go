@@ -304,17 +304,33 @@ func (cp *ConversationPruner) fallbackKeepSet(messages []Message) []Message {
 }
 
 // pruneSlidingWindow keeps the system message plus the most recent
-// slidingWindowSize-1 messages.
+// slidingWindowSize-1 messages, with the opening task anchor pinned verbatim
+// regardless of how small the window is: the brief is the run's brief and
+// must survive every pruning pass.
 func (cp *ConversationPruner) pruneSlidingWindow(messages []Message) []Message {
 	if len(messages) <= cp.slidingWindowSize {
 		return messages
 	}
-	pruned := []Message{messages[0]}
+	keep := make(map[int]bool, cp.slidingWindowSize+2)
+	keep[0] = true
+	anchorStart, anchorEnd := compactionAnchorRange(messages)
+	for i := anchorStart; i < anchorEnd; i++ {
+		keep[i] = true
+	}
 	startIdx := len(messages) - cp.slidingWindowSize + 1
 	if startIdx < 1 {
 		startIdx = 1
 	}
-	return append(pruned, messages[startIdx:]...)
+	for i := startIdx; i < len(messages); i++ {
+		keep[i] = true
+	}
+	pruned := make([]Message, 0, len(keep))
+	for i := range messages {
+		if keep[i] {
+			pruned = append(pruned, messages[i])
+		}
+	}
+	return pruned
 }
 
 // pruneByImportance keeps messages above a base importance score plus the
@@ -348,6 +364,13 @@ func (cp *ConversationPruner) pruneByImportance(messages []Message, provider str
 	if len(messages) > 2 {
 		keep[1] = true
 		keep[2] = true
+	}
+	// Pin the opening task anchor — the run's brief — verbatim regardless of
+	// importance score or budget. It is the only durable record of what the
+	// session was asked to do, so no strategy may drop it.
+	anchorStart, anchorEnd := compactionAnchorRange(messages)
+	for i := anchorStart; i < anchorEnd; i++ {
+		keep[i] = true
 	}
 
 	targetTokens := cp.getTargetTokens(len(messages), maxTokens)
@@ -478,6 +501,23 @@ func (cp *ConversationPruner) pruneByImportanceToolCallAware(messages []Message,
 	for i := len(groups) - recentN; i < len(groups); i++ {
 		if i >= 0 {
 			keep[i] = true
+		}
+	}
+
+	// Pin the opening task anchor — the run's brief — verbatim: keep every
+	// group that holds any anchor-span message, regardless of importance or
+	// budget. It is the only durable record of what the session was asked to do.
+	anchorStart, anchorEnd := compactionAnchorRange(messages)
+	for i, g := range groups {
+		if g.assistantIdx >= anchorStart && g.assistantIdx < anchorEnd {
+			keep[i] = true
+			continue
+		}
+		for _, ti := range g.toolIndices {
+			if ti >= anchorStart && ti < anchorEnd {
+				keep[i] = true
+				break
+			}
 		}
 	}
 
@@ -845,6 +885,32 @@ func (cp *ConversationPruner) hasLargeFileReads(messages []Message) bool {
 	return false
 }
 
+// dropOldestTurn removes the oldest complete turn (user -> assistant -> tool
+// chain) outside the protected recent window and the opening task anchor.
+// When no complete turn exists, it removes the single oldest droppable
+// message. Both the settle pass and the headroom pass drop through this
+// helper so a tool call is never orphaned from its result.
+func (cp *ConversationPruner) dropOldestTurn(pruned []Message, recentStart int) []Message {
+	anchorStart, anchorEnd := compactionAnchorRange(pruned)
+	if recentStart < 2 {
+		return pruned // the protected window already covers everything
+	}
+	// Turn-aware dropping, identical semantics to the Phase 1.5 drop
+	// pipeline: whole turns (user -> assistant -> tool chain) leave
+	// atomically so no tool call is orphaned from its result. Naive
+	// index-1 dropping would split them and strict providers
+	// (MiniMax/DeepSeek) reject the request outright.
+	turnStart, turnEnd, spanningEnd := findOldestCompleteTurn(pruned, recentStart, anchorStart, anchorEnd)
+	if turnStart < 0 {
+		dropIdx := findDropableMessage(pruned, recentStart, spanningEnd, anchorStart, anchorEnd)
+		if dropIdx < 0 {
+			return pruned
+		}
+		return append(pruned[:dropIdx], pruned[dropIdx+1:]...)
+	}
+	return append(pruned[:turnStart], pruned[turnEnd:]...)
+}
+
 // settleBelowTarget drops the oldest non-system messages until the token
 // estimate is at or below targetTokens, respecting the minimum-keep floor.
 // Unlike ensureRequiredHeadroom it is not restricted to agentic flows and
@@ -871,27 +937,13 @@ func (cp *ConversationPruner) settleBelowTarget(messages []Message, targetTokens
 	// The opening task anchor is never droppable here either: this pass runs
 	// on the same history as the drop pipeline and must agree about what is
 	// permanent (see dropOldestCheckpointSummaries).
-	anchorStart, anchorEnd := compactionAnchorRange(pruned)
 	for len(pruned) > cp.minMessagesToKeep && cp.estimateFor(pruned, estimateFn) > targetTokens {
 		recentStart := len(pruned) - cp.recentMessagesToKeep
-		if recentStart < 2 {
-			return pruned // the protected window already covers everything
+		next := cp.dropOldestTurn(pruned, recentStart)
+		if len(next) == len(pruned) {
+			return pruned // nothing droppable left
 		}
-		// Turn-aware dropping, identical semantics to the Phase 1.5 drop
-		// pipeline: whole turns (user → assistant → tool chain) leave
-		// atomically so no tool call is orphaned from its result. Naive
-		// index-1 dropping would split them and strict providers
-		// (MiniMax/DeepSeek) reject the request outright.
-		turnStart, turnEnd, spanningEnd := findOldestCompleteTurn(pruned, recentStart, anchorStart, anchorEnd)
-		if turnStart < 0 {
-			dropIdx := findDropableMessage(pruned, recentStart, spanningEnd, anchorStart, anchorEnd)
-			if dropIdx < 0 {
-				return pruned
-			}
-			pruned = append(pruned[:dropIdx], pruned[dropIdx+1:]...)
-			continue
-		}
-		pruned = append(pruned[:turnStart], pruned[turnEnd:]...)
+		pruned = next
 	}
 	return pruned
 }
@@ -904,7 +956,11 @@ func (cp *ConversationPruner) ensureRequiredHeadroom(messages []Message, maxToke
 	if maxTokens <= 0 || requiredAvailable <= 0 || len(messages) <= cp.minMessagesToKeep {
 		return messages
 	}
-	pruned := messages
+	// Copy: the in-place drops below shift elements in the backing array,
+	// and a strategy that returned the input unchanged would otherwise
+	// corrupt the caller's slice.
+	pruned := make([]Message, len(messages))
+	copy(pruned, messages)
 	for len(pruned) > cp.minMessagesToKeep {
 		remaining := maxTokens - cp.estimateFor(pruned, estimateFn)
 		if remaining >= requiredAvailable {
@@ -913,8 +969,15 @@ func (cp *ConversationPruner) ensureRequiredHeadroom(messages []Message, maxToke
 		if len(pruned) <= 1 {
 			return pruned
 		}
-		// Drop the first non-system message (index 1).
-		pruned = append(pruned[:1], pruned[2:]...)
+		// Same drop semantics as the settle pass: whole turns outside the
+		// protected window and the opening task anchor. The headroom pass
+		// must not break tool-call/result atomicity or eat the brief.
+		recentStart := len(pruned) - cp.recentMessagesToKeep
+		next := cp.dropOldestTurn(pruned, recentStart)
+		if len(next) == len(pruned) {
+			return pruned
+		}
+		pruned = next
 	}
 	return pruned
 }

@@ -92,8 +92,9 @@ func TestPruneSettleRespectsRecentWindow(t *testing.T) {
 	if len(pruned) < cp.MinMessagesToKeep() {
 		t.Errorf("min keep violated: %d messages", len(pruned))
 	}
-	if len(pruned) > cp.recentMessagesToKeep+2 {
-		t.Errorf("settle kept more than recent window + system + 1: %d", len(pruned))
+	// recent window + system + the pinned opening anchor (2 messages)
+	if len(pruned) > cp.recentMessagesToKeep+3 {
+		t.Errorf("settle kept more than recent window + system + anchor: %d", len(pruned))
 	}
 	// The live causal chain must be intact and ordered.
 	last := pruned[len(pruned)-1]
