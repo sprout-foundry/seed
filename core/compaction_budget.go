@@ -3,9 +3,9 @@ package core
 // Shares of the window kept free for the response, the thinking and tool I/O
 // when the compaction trigger is worked out.
 const (
-	reservedForResponseFraction = 0.15
-	reservedForThinkingFraction = 0.10
-	reservedForToolIOFraction   = 0.05
+	ReservedForResponseFraction = 0.15
+	ReservedForThinkingFraction = 0.10
+	ReservedForToolIOFraction   = 0.05
 )
 
 // CompactionSettleShare is how far below its trigger a proactive compaction
@@ -69,7 +69,7 @@ func CompactionBudgetFor(contextLimit int, profileTrigger float64, ceiling int) 
 }
 
 func windowShareTrigger(profileTrigger float64) float64 {
-	reserved := reservedForResponseFraction + reservedForThinkingFraction + reservedForToolIOFraction
+	reserved := ReservedForResponseFraction + ReservedForThinkingFraction + ReservedForToolIOFraction
 	trigger := 1.0 - reserved
 	if profileTrigger > 0 {
 		trigger = profileTrigger
