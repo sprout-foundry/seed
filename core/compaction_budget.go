@@ -24,7 +24,27 @@ const (
 	continuationSummaryTokens = 6_000
 	// minContinuationTargetTokens is the smallest target worth a summary call.
 	minContinuationTargetTokens = 8_000
+	// maxContinuationSummaryTokens bounds the summary when the target is a
+	// share of a large trigger.
+	maxContinuationSummaryTokens = 16_000
+	// maxContinuationShare keeps a share-based target well below the trigger,
+	// so a pass frees enough room to be worth its summary call.
+	maxContinuationShare = 0.60
 )
+
+// CompactionBudgetOptions shape a compaction budget beyond the window.
+type CompactionBudgetOptions struct {
+	// ProfileTrigger overrides the default window share when above zero.
+	ProfileTrigger float64
+	// Ceiling is the live-conversation ceiling in tokens (0 is
+	// DefaultCompactionCeilingTokens).
+	Ceiling int
+	// ContinuationShare, when above zero, settles a continuation compaction
+	// at this share of the trigger (at most maxContinuationShare) instead of
+	// the fixed small target, so more of the recent work stays verbatim and
+	// its summary may be longer. Zero keeps the fixed target.
+	ContinuationShare float64
+}
 
 // CompactionBudget is when a conversation compacts and where it settles.
 type CompactionBudget struct {
@@ -49,7 +69,14 @@ type CompactionBudget struct {
 // window, and the ceiling. A context cap is already the window here, so a cap
 // below the ceiling binds instead of it.
 func CompactionBudgetFor(contextLimit int, profileTrigger float64, ceiling int) CompactionBudget {
-	trigger := windowShareTrigger(profileTrigger)
+	return CompactionBudgetWith(contextLimit, CompactionBudgetOptions{ProfileTrigger: profileTrigger, Ceiling: ceiling})
+}
+
+// CompactionBudgetWith is CompactionBudgetFor with every option, including
+// where a continuation compaction settles.
+func CompactionBudgetWith(contextLimit int, o CompactionBudgetOptions) CompactionBudget {
+	trigger := windowShareTrigger(o.ProfileTrigger)
+	ceiling := o.Ceiling
 	if contextLimit > 0 {
 		if ceiling <= 0 {
 			ceiling = DefaultCompactionCeilingTokens
@@ -64,7 +91,7 @@ func CompactionBudgetFor(contextLimit int, profileTrigger float64, ceiling int) 
 	return CompactionBudget{
 		TriggerFraction: trigger,
 		SettleMargin:    trigger * CompactionSettleShare,
-		Continuation:    continuationCompactionFor(contextLimit, trigger),
+		Continuation:    continuationCompactionFor(contextLimit, trigger, o.ContinuationShare),
 	}
 }
 
@@ -78,13 +105,19 @@ func windowShareTrigger(profileTrigger float64) float64 {
 	return min(trigger, 1.0-max(underestimate, reserved))
 }
 
-func continuationCompactionFor(contextLimit int, trigger float64) *ContinuationCompaction {
-	target := min(continuationTargetTokens, int(float64(contextLimit)*trigger)/2)
+func continuationCompactionFor(contextLimit int, trigger, share float64) *ContinuationCompaction {
+	triggerTokens := int(float64(contextLimit) * trigger)
+	target := min(continuationTargetTokens, triggerTokens/2)
+	summary := continuationSummaryTokens
+	if share > 0 {
+		target = int(float64(triggerTokens) * min(share, maxContinuationShare))
+		summary = min(max(target/8, continuationSummaryTokens), maxContinuationSummaryTokens)
+	}
 	if target < minContinuationTargetTokens {
 		return nil
 	}
 	return &ContinuationCompaction{
 		TargetTokens:  target,
-		SummaryTokens: min(continuationSummaryTokens, target/4),
+		SummaryTokens: min(summary, target/4),
 	}
 }
