@@ -1,0 +1,50 @@
+name: Fleet CI
+
+# Runs the test suite on the platform's own CI fleet instead of GitHub's
+# runners. It is a separate workflow so the main one stays as it is: there,
+# "fleet" names no runner and a job asking for it would wait forever.
+#
+# Only Forgejo runs this: the host is detected from the server URL, so the
+# same commit does nothing here on GitHub. The label "fleet" is what the
+# platform's CI controller takes; which toolchain the job gets is the
+# platform's choice (see its CI_FLEET_JOB_MODE), so this job uses what the
+# machine has and does not install its own.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # github.server_url is github.com on GitHub and the platform's own git
+    # host on Forgejo.
+    if: github.server_url != 'https://github.com'
+    runs-on: fleet
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Go version
+        run: go version
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Format
+        run: |
+          if [ -n "$(gofmt -l .)" ]; then
+            echo "Code is not formatted. Run 'go fmt ./...'"
+            gofmt -l .
+            exit 1
+          fi
+
+      - name: Build
+        run: go build ./...
+
+      - name: Test
+        run: go test -race -count=1 ./...
