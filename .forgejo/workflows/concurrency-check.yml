@@ -1,0 +1,25 @@
+name: Fleet concurrency check
+
+# SP-CI-FORGEJO phase 3's check, run once: ten concurrent jobs queue at one
+# mirror tick and must all start within two minutes, with no customer
+# request deferred (the placer only gives a CI VM a slot a dev space could
+# have used). Removed after the run.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    if: github.server_url != 'https://github.com'
+    runs-on: fleet
+    strategy:
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: go build ./cmd/seed-cli/

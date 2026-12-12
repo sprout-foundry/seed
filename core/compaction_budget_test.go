@@ -61,3 +61,37 @@ func TestCompactionTriggerKeepsOutputFloorInWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactionBudgetWithContinuationShare(t *testing.T) {
+	// A 262K window compacts near 183K; a 0.4 share settles near 73K and
+	// lets the summary grow past the fixed 6K.
+	b := CompactionBudgetWith(262_144, CompactionBudgetOptions{ContinuationShare: 0.4})
+	triggerTokens := int(float64(262_144) * b.TriggerFraction)
+	want := int(float64(triggerTokens) * 0.4)
+	if b.Continuation == nil || b.Continuation.TargetTokens != want {
+		t.Fatalf("target %+v, want %d (0.4 of the %d trigger)", b.Continuation, want, triggerTokens)
+	}
+	if got := b.Continuation.SummaryTokens; got != want/8 {
+		t.Fatalf("summary %d, want an eighth of the target (%d)", got, want/8)
+	}
+
+	// The share is capped, and a large target's summary is bounded.
+	capped := CompactionBudgetWith(1_000_000, CompactionBudgetOptions{Ceiling: 600_000, ContinuationShare: 0.95}).Continuation
+	if capped == nil || capped.TargetTokens != int(600_000*maxContinuationShare) {
+		t.Fatalf("a share above the cap settles at %v of the trigger, got %+v", maxContinuationShare, capped)
+	}
+	if capped.SummaryTokens != maxContinuationSummaryTokens {
+		t.Fatalf("summary %d, want the %d bound", capped.SummaryTokens, maxContinuationSummaryTokens)
+	}
+
+	// A small target keeps the summary at its floor, within a quarter of it.
+	small := CompactionBudgetWith(40_000, CompactionBudgetOptions{ContinuationShare: 0.5}).Continuation
+	if small == nil || small.SummaryTokens > small.TargetTokens/4 {
+		t.Fatalf("a small target's summary stays within a quarter of it, got %+v", small)
+	}
+
+	// No share is today's fixed target, the same as CompactionBudgetFor.
+	if got, want := CompactionBudgetWith(200_000, CompactionBudgetOptions{}), CompactionBudgetFor(200_000, 0, 0); *got.Continuation != *want.Continuation || got.TriggerFraction != want.TriggerFraction {
+		t.Fatalf("no share %+v, want %+v", got.Continuation, want.Continuation)
+	}
+}

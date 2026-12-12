@@ -11,7 +11,10 @@ permissions:
   contents: read
 
 jobs:
+  # The platform's git host reads .github/workflows too; its runners answer
+  # "fleet" only, so these jobs would queue forever there. GitHub only.
   test:
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -44,7 +47,7 @@ jobs:
 
   example:
     needs: test
-    if: github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/v')
+    if: github.server_url == 'https://github.com' && (github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -57,7 +60,7 @@ jobs:
 
   release:
     needs: test
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.server_url == 'https://github.com' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
