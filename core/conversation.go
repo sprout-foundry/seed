@@ -467,6 +467,13 @@ func (ch *ConversationHandler) runLoop(ctx context.Context, query string, debugN
 		if len(resp.Choices) > 0 {
 			finishReason = resp.Choices[0].FinishReason
 		}
+		// An empty reply often comes with no finish reason, and a stream that
+		// dropped its call still says "tool_calls": both would end the turn
+		// unjudged, so the stop guards judge them.
+		if len(assistantMsg.ToolCalls) == 0 &&
+			(finishReason == "tool_calls" || (finishReason == "" && strings.TrimSpace(assistantMsg.Content) == "")) {
+			finishReason = "stop"
+		}
 		switch finishReason {
 		case "length":
 			// Model hit the max token limit — response is truncated.

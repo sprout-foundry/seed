@@ -590,28 +590,20 @@ func TestProcessQuery_AgentMessageNotPublishedForEmptyContent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = a.Run(context.Background(), "test")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	var blank *BlankResponseError
+	if _, err = a.Run(context.Background(), "test"); !errors.As(err, &blank) {
+		t.Fatalf("err = %v, want the blank-response error for a model that only answers empty", err)
 	}
 
-	// Event 1: query_started
-	evt1 := <-ch
-	if evt1.Type != events.EventTypeQueryStarted {
-		t.Fatalf("expected first event %q, got %q", events.EventTypeQueryStarted, evt1.Type)
-	}
-
-	// Event 2: query_completed
-	evt2 := <-ch
-	if evt2.Type != events.EventTypeQueryCompleted {
-		t.Errorf("expected event type %q, got %q", events.EventTypeQueryCompleted, evt2.Type)
-	}
-
-	// No agent_message should be published for empty content
-	select {
-	case extra := <-ch:
-		t.Errorf("unexpected extra event: %v (expected no agent_message for empty content)", extra.Type)
-	default:
+	for {
+		select {
+		case evt := <-ch:
+			if evt.Type == events.EventTypeAgentMessage {
+				t.Errorf("unexpected agent_message for empty content: %v", evt.Data)
+			}
+		default:
+			return
+		}
 	}
 }
 
