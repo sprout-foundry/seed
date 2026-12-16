@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// A reply without tool calls is judged as a stop whatever finish reason it
-// came with, so the stop guards see the stalls a task run ends on.
+// A reply without tool calls that says "tool_calls", or is empty with no
+// finish reason, goes through the stall checks before it can end the turn.
 
 func TestNoCallReply_EmptyWithNoFinishReasonIsNudged(t *testing.T) {
 	provider := newFRProvider(

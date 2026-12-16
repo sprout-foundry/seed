@@ -469,9 +469,10 @@ func (ch *ConversationHandler) runLoop(ctx context.Context, query string, debugN
 		}
 		// An empty reply often comes with no finish reason, and a stream that
 		// dropped its call still says "tool_calls": both would end the turn
-		// unjudged, so the stop guards judge them.
-		if len(assistantMsg.ToolCalls) == 0 &&
-			(finishReason == "tool_calls" || (finishReason == "" && strings.TrimSpace(assistantMsg.Content) == "")) {
+		// unchecked, so they go through the stop case's stall checks.
+		judgeAsStop := len(assistantMsg.ToolCalls) == 0 &&
+			(finishReason == "tool_calls" || (finishReason == "" && strings.TrimSpace(assistantMsg.Content) == ""))
+		if judgeAsStop {
 			finishReason = "stop"
 		}
 		switch finishReason {
