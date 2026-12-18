@@ -453,7 +453,10 @@ func formatObservationPlaceholder(toolName, content string) string {
 
 const maskedLocationsMax = 40
 
-var locationLineRe = regexp.MustCompile(`^([^\s:]*[./][^\s:]*):(\d+):`)
+// locationLineRe matches a leading path:line location in both grep -n output
+// (path:line:text) and the search tool's candidate list (path:line, optionally
+// followed by " +N more in file" and an indented text line).
+var locationLineRe = regexp.MustCompile(`^([^\s:]*[./][^\s:]*):(\d+)(?:[:\s]|$)`)
 
 // resultLocations lists the distinct path:line locations at the start of
 // content's lines, as grep -n prints them, up to max.

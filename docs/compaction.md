@@ -209,9 +209,10 @@ oldest first. A result is eligible when:
 The mask replaces the result body with a compact
 `[PREVIOUS RESULT: <tool_name>, N chars, M lines]` placeholder so the
 model still knows *what* tool ran without re-reading its full output.
-A result whose lines start with `path:line:` (search output) also keeps
-a `Locations:` line listing up to 40 distinct `path:line` hits, without
-the matched text, so the model does not re-run the search to find them.
+A result whose lines start with `path:line` (search output, with or without
+a following `:`) also keeps a `Locations:` line listing up to 40 distinct
+`path:line` hits, without the matched text, so the model does not re-run the
+search to find them.
 
 Phase 0b runs after Phase 0a — checkpoint substitution collapses
 entire turns (including their tool results), so doing it first avoids

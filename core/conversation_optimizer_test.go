@@ -926,6 +926,30 @@ func TestMaskedSearchResultKeepsItsLocations(t *testing.T) {
 	}
 }
 
+func TestMaskedSearchToolResultKeepsItsLocations(t *testing.T) {
+	// The search tool lists one candidate per file as "path:line" (no colon
+	// after the line number), optionally followed by " +N more in file", with
+	// the matching text on an indented line below.
+	var b strings.Builder
+	b.WriteString("Found 2 file(s) for \"lookup\":\n\n")
+	for i := 1; i <= 6; i++ {
+		fmt.Fprintf(&b, "internal/api/handler.go:%d\n    return s.lookup(ctx, id)\n", i*10)
+	}
+	b.WriteString("internal/api/store.go:7 +2 more in file\n    func lookup()\n")
+	b.WriteString(strings.Repeat("padding line to exceed the masking threshold\n", 60))
+	got := formatObservationPlaceholder("search", b.String())
+
+	if !strings.Contains(got, "Locations: internal/api/handler.go:10, internal/api/handler.go:20,") {
+		t.Errorf("search candidate locations missing: %q", got)
+	}
+	if !strings.Contains(got, "internal/api/store.go:7") {
+		t.Errorf("a candidate with extra matches keeps its location: %q", got)
+	}
+	if strings.Contains(got, "s.lookup") {
+		t.Errorf("matched text must not be kept: %q", got)
+	}
+}
+
 func TestMaskedPlainResultHasNoLocations(t *testing.T) {
 	got := formatObservationPlaceholder("shell_command", strings.Repeat("build ok: 12 packages\n", 200))
 	if strings.Contains(got, "Locations:") {
