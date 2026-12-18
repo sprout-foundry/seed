@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -323,9 +324,8 @@ func maskConsumedToolResults(messages []Message, nameFn func(callID string) stri
 		if nameFn != nil {
 			toolName = nameFn(messages[idx].ToolCallID)
 		}
-		lineCount := countLines(content)
 		rewritten := messages[idx]
-		rewritten.Content = formatObservationPlaceholder(toolName, len(content), lineCount)
+		rewritten.Content = formatObservationPlaceholder(toolName, content)
 		result[idx] = rewritten
 	}
 
@@ -388,9 +388,8 @@ func IterativelyMaskOldestConsumedToolResults(
 			// Eligible by position but too small to bother — skip.
 			continue
 		}
-		lineCount := countLines(content)
 		rewritten := result[idx]
-		rewritten.Content = formatObservationPlaceholder(nameFn(rewritten.ToolCallID), len(content), lineCount)
+		rewritten.Content = formatObservationPlaceholder(nameFn(rewritten.ToolCallID), content)
 		result[idx] = rewritten
 
 		if estimateFn(result) <= target {
@@ -442,10 +441,47 @@ func eligibleConsumedToolResultIndices(messages []Message) []int {
 }
 
 // formatObservationPlaceholder builds the standard "previous result" marker.
-// Kept short so it costs nearly nothing in tokens while still telling the
-// model what was there.
-func formatObservationPlaceholder(toolName string, chars, lines int) string {
-	return "[PREVIOUS RESULT: " + toolName + ", " + itoa(chars) + " chars, " + itoa(lines) + " lines]"
+// A search result keeps the locations it found, so the model does not run
+// the same search again to recover them.
+func formatObservationPlaceholder(toolName, content string) string {
+	out := "[PREVIOUS RESULT: " + toolName + ", " + itoa(len(content)) + " chars, " + itoa(countLines(content)) + " lines]"
+	if locs := resultLocations(content, maskedLocationsMax); locs != "" {
+		out += "\nLocations: " + locs
+	}
+	return out
+}
+
+const maskedLocationsMax = 40
+
+var locationLineRe = regexp.MustCompile(`^([^\s:]*[./][^\s:]*):(\d+):`)
+
+// resultLocations lists the distinct path:line locations at the start of
+// content's lines, as grep -n prints them, up to max.
+func resultLocations(content string, max int) string {
+	var locs []string
+	seen := map[string]bool{}
+	extra := 0
+	for _, line := range strings.Split(content, "\n") {
+		m := locationLineRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		loc := m[1] + ":" + m[2]
+		if seen[loc] {
+			continue
+		}
+		seen[loc] = true
+		if len(locs) == max {
+			extra++
+			continue
+		}
+		locs = append(locs, loc)
+	}
+	out := strings.Join(locs, ", ")
+	if extra > 0 {
+		out += " (+" + itoa(extra) + " more)"
+	}
+	return out
 }
 
 func countLines(s string) int {

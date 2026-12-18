@@ -899,3 +899,36 @@ func truncateForLog(s string) string {
 	}
 	return s
 }
+
+func TestMaskedSearchResultKeepsItsLocations(t *testing.T) {
+	var b strings.Builder
+	for i := 1; i <= 50; i++ {
+		fmt.Fprintf(&b, "internal/api/handler.go:%d:\treturn s.lookup(ctx, id) // padding to make the result long enough\n", i*10)
+	}
+	b.WriteString("internal/api/handler.go:10:\tduplicate hit\n")
+	b.WriteString("note: 3 matches skipped\n")
+	got := formatObservationPlaceholder("search_files", b.String())
+
+	if !strings.HasPrefix(got, "[PREVIOUS RESULT: search_files, ") {
+		t.Fatalf("placeholder header missing: %q", got)
+	}
+	if !strings.Contains(got, "\nLocations: internal/api/handler.go:10, internal/api/handler.go:20,") {
+		t.Errorf("locations missing: %q", got)
+	}
+	if strings.Contains(got, "s.lookup") {
+		t.Errorf("matched text must not be kept: %q", got)
+	}
+	if strings.Count(got, "handler.go:10,") != 1 {
+		t.Errorf("a repeated location is listed once: %q", got)
+	}
+	if !strings.HasSuffix(got, "(+10 more)") {
+		t.Errorf("locations past the cap are counted: %q", got)
+	}
+}
+
+func TestMaskedPlainResultHasNoLocations(t *testing.T) {
+	got := formatObservationPlaceholder("shell_command", strings.Repeat("build ok: 12 packages\n", 200))
+	if strings.Contains(got, "Locations:") {
+		t.Errorf("a result without file:line hits keeps only the header: %q", got)
+	}
+}
