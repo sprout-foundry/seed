@@ -181,11 +181,46 @@ func compactLayered(ctx context.Context, messages []Message, anchorEnd, recentSt
 	}
 }
 
+// compactionSummaryHeaders are the content headers every compaction artifact
+// opens with. They are the durable signature of a synthetic summary: Message
+// Meta is not serialized, so a summary loaded from disk arrives with no
+// checkpoint marker and only its content identifies it.
+var compactionSummaryHeaders = []string{
+	"Compacted earlier conversation state:",
+	"Compacted earlier conversation state (",
+	"[Context compaction — layered summary]",
+}
+
+// isCompactionSummaryMessage reports whether a message is a compaction
+// artifact — a summary or demoted stub inserted by a prior pass — rather than
+// a real turn. The Meta marker covers summaries inserted in this process; the
+// content header covers summaries loaded from disk, where Meta is lost.
+func isCompactionSummaryMessage(m Message) bool {
+	if m.Meta != nil && m.Meta[MetaKeyCheckpoint] == "true" {
+		return true
+	}
+	if m.Role != "user" && m.Role != "assistant" {
+		return false
+	}
+	content := strings.TrimSpace(m.Content)
+	for _, header := range compactionSummaryHeaders {
+		if strings.HasPrefix(content, header) {
+			return true
+		}
+	}
+	return false
+}
+
 // compactionAnchorEnd returns the index past the opening anchor — the
-// system message (if any) plus the first user message and any immediately
-// following non-tool-calling assistant response. The anchor is preserved
-// across compactions: the brief stays verbatim; the anchored assistant
-// reply is demoted to a stub by spliceSummary.
+// system message (if any) plus the first genuine user message and any
+// immediately following non-tool-calling assistant response. The anchor is
+// preserved across compactions: the brief stays verbatim; the anchored
+// assistant reply is replaced by the spliced summary.
+//
+// Synthetic summaries are not the task statement. A summary spliced into
+// history sits right after the brief, so without skipping it the next pass
+// would treat the previous summary as the anchored assistant reply, exclude
+// it from the summarizer window, and overwrite it.
 func compactionAnchorEnd(messages []Message) int {
 	if len(messages) == 0 {
 		return 0
@@ -197,11 +232,14 @@ func compactionAnchorEnd(messages []Message) int {
 	}
 
 	for i := anchorEnd; i < len(messages); i++ {
-		if messages[i].Role != "user" {
+		if messages[i].Role != "user" || isCompactionSummaryMessage(messages[i]) {
 			continue
 		}
 		anchorEnd = i + 1
-		if i+1 < len(messages) && messages[i+1].Role == "assistant" && len(messages[i+1].ToolCalls) == 0 {
+		if i+1 < len(messages) &&
+			messages[i+1].Role == "assistant" &&
+			len(messages[i+1].ToolCalls) == 0 &&
+			!isCompactionSummaryMessage(messages[i+1]) {
 			anchorEnd = i + 2
 		}
 		break
@@ -232,15 +270,18 @@ func adjustCompactionBoundary(messages []Message, recentStart, anchorEnd int) in
 	return recentStart
 }
 
-// spliceSummary builds the post-compaction message list: anchor +
-// summary-as-assistant + recent. The summary message carries
-// MetaKeyCheckpoint so downstream code (and the next compaction pass) can
-// recognize it as a synthetic checkpoint and drop it under further pressure.
+// spliceSummary builds the post-compaction message list: anchor + summary +
+// recent. The summary is an assistant message carrying MetaKeyCheckpoint so
+// downstream code (and the next compaction pass) can recognize it as a
+// synthetic checkpoint and drop it under further pressure.
 //
 // The anchor's first user message — the run's original task brief — is
 // pinned verbatim; demoting it to a bounded excerpt would lose the only
-// durable record of what the session was asked to do. The anchored
-// assistant reply (when it is not tool-calling) is demoted to a stub.
+// durable record of what the session was asked to do. An anchored assistant
+// reply that made no tool calls is omitted rather than demoted to a stub: the
+// summary is the assistant reply that follows the brief, and emitting a stub
+// ahead of it would place two consecutive assistant messages on the wire,
+// which strict chat templates reject.
 func spliceSummary(messages []Message, anchorEnd, recentStart int, summaryBody string) []Message {
 	compacted := make([]Message, 0, anchorEnd+1+len(messages)-recentStart)
 	for _, m := range messages[:anchorEnd] {
@@ -255,16 +296,10 @@ func spliceSummary(messages []Message, anchorEnd, recentStart int, summaryBody s
 				Content: m.Content,
 			})
 		case "assistant":
-			// Only demote the anchored assistant if it has no tool calls.
 			// A tool-calling assistant in the anchor would need its tool
-			// results to follow; better to pass it through unchanged in
-			// that unlikely shape.
-			if len(m.ToolCalls) == 0 {
-				compacted = append(compacted, Message{
-					Role:    "assistant",
-					Content: "[Acknowledged. See the compacted summary and recent messages for the current task state.]",
-				})
-			} else {
+			// results to follow; pass it through unchanged in that unlikely
+			// shape. A plain reply is superseded by the summary below.
+			if len(m.ToolCalls) > 0 {
 				compacted = append(compacted, m)
 			}
 		default:
@@ -285,12 +320,13 @@ func spliceSummary(messages []Message, anchorEnd, recentStart int, summaryBody s
 // splitLeadingSummaries splits a compaction middle into the compaction
 // summaries already heading it and the raw history after them. spliceSummary
 // inserts a summary at the anchor boundary, so earlier passes accumulate as a
-// leading run. A summary is recognised by its checkpoint marker rather than
-// its role: the spliced summary is an assistant message, while turn
-// checkpoints are user messages, and both are compaction artifacts.
+// leading run. isCompactionSummaryMessage recognises both the in-process
+// checkpoint marker and the content header a summary loaded from disk carries
+// once its Meta is gone; without the content fallback a reloaded summary
+// would be re-summarized instead of carried forward verbatim.
 func splitLeadingSummaries(middle []Message) (carried, raw []Message) {
 	i := 0
-	for i < len(middle) && middle[i].Meta != nil && middle[i].Meta[MetaKeyCheckpoint] == "true" {
+	for i < len(middle) && isCompactionSummaryMessage(middle[i]) {
 		i++
 	}
 	return middle[:i], middle[i:]

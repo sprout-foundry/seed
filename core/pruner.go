@@ -334,67 +334,12 @@ func (cp *ConversationPruner) pruneSlidingWindow(messages []Message) []Message {
 }
 
 // pruneByImportance keeps messages above a base importance score plus the
-// recent window, until the token budget is hit. For providers with strict
-// tool-call/result pairing (Minimax, DeepSeek), delegates to the
-// tool-call-aware variant so a kept tool result always has its assistant
-// parent and vice versa.
+// recent window, until the token budget is hit. Always delegates to the
+// tool-call-aware variant: a kept tool result needs its assistant parent and
+// vice versa, and strict providers (Minimax, DeepSeek) reject the request
+// outright when the pair is split.
 func (cp *ConversationPruner) pruneByImportance(messages []Message, provider string, maxTokens int, estimateFn func([]Message) int) []Message {
-	if strings.EqualFold(provider, "minimax") || strings.EqualFold(provider, "deepseek") {
-		return cp.pruneByImportanceToolCallAware(messages, provider, maxTokens, estimateFn)
-	}
-
-	if len(messages) == 0 {
-		return messages
-	}
-
-	weights := cp.estimateMessageWeights(messages, estimateFn)
-	scores := cp.scoreMessages(messages, weights)
-	keep := make(map[int]bool)
-	keep[0] = true
-
-	recentStart := len(messages) - cp.recentMessagesToKeep
-	if recentStart < 1 {
-		recentStart = 1
-	}
-	for i := recentStart; i < len(messages); i++ {
-		keep[i] = true
-	}
-
-	// Always keep the first user query and the first response when present.
-	if len(messages) > 2 {
-		keep[1] = true
-		keep[2] = true
-	}
-	// Pin the opening task anchor — the run's brief — verbatim regardless of
-	// importance score or budget. It is the only durable record of what the
-	// session was asked to do, so no strategy may drop it.
-	anchorStart, anchorEnd := compactionAnchorRange(messages)
-	for i := anchorStart; i < anchorEnd; i++ {
-		keep[i] = true
-	}
-
-	targetTokens := cp.getTargetTokens(len(messages), maxTokens)
-	currentTokens := cp.estimateTokensForIndices(messages, keep, weights)
-
-	for _, s := range scores {
-		if keep[s.Index] || s.ImportanceScore <= importanceKeepThreshold {
-			continue
-		}
-		test := currentTokens + s.TokenEstimate
-		if test >= targetTokens {
-			continue
-		}
-		keep[s.Index] = true
-		currentTokens = test
-	}
-
-	out := make([]Message, 0, len(keep))
-	for i := range messages {
-		if keep[i] {
-			out = append(out, messages[i])
-		}
-	}
-	return out
+	return cp.pruneByImportanceToolCallAware(messages, provider, maxTokens, estimateFn)
 }
 
 // pruneByImportanceToolCallAware groups assistant-with-tool-calls plus their
@@ -488,22 +433,42 @@ func (cp *ConversationPruner) pruneByImportanceToolCallAware(messages []Message,
 		g.tokens = tokens
 	}
 
-	// Always keep first and last group plus a recent suffix.
+	// Always keep the first group and a recent suffix. Strict providers keep
+	// their historical group-count window; other providers use the same
+	// message-count recency window as the plain path.
 	keep := make(map[int]bool)
 	if len(groups) > 0 {
 		keep[0] = true
+	}
+	if strings.EqualFold(provider, "minimax") || strings.EqualFold(provider, "deepseek") {
 		keep[len(groups)-1] = true
-	}
-	recentN := importanceRecentKeepGroupCount
-	if len(groups) <= recentN {
-		recentN = len(groups) - 1
-	}
-	for i := len(groups) - recentN; i < len(groups); i++ {
-		if i >= 0 {
-			keep[i] = true
+		recentN := importanceRecentKeepGroupCount
+		if len(groups) <= recentN {
+			recentN = len(groups) - 1
+		}
+		for i := len(groups) - recentN; i < len(groups); i++ {
+			if i >= 0 {
+				keep[i] = true
+			}
+		}
+	} else {
+		recentStart := len(messages) - cp.recentMessagesToKeep
+		if recentStart < 1 {
+			recentStart = 1
+		}
+		for i, g := range groups {
+			if g.assistantIdx >= recentStart {
+				keep[i] = true
+				continue
+			}
+			for _, ti := range g.toolIndices {
+				if ti >= recentStart {
+					keep[i] = true
+					break
+				}
+			}
 		}
 	}
-
 	// Pin the opening task anchor — the run's brief — verbatim: keep every
 	// group that holds any anchor-span message, regardless of importance or
 	// budget. It is the only durable record of what the session was asked to do.
@@ -647,10 +612,14 @@ func (cp *ConversationPruner) scoreMessages(messages []Message, weights []int) [
 
 		importance := 0.0
 		lower := strings.ToLower(msg.Content)
-		switch msg.Role {
-		case "system":
+		switch {
+		case isCompactionSummaryMessage(msg):
+			// A summary is the only remaining record of the span it replaced:
+			// dropping it while keeping raw turns loses strictly more.
 			importance = 1.0
-		case "user":
+		case msg.Role == "system":
+			importance = 1.0
+		case msg.Role == "user":
 			importance = 0.6
 			if i == 1 {
 				importance = 0.9
@@ -660,7 +629,7 @@ func (cp *ConversationPruner) scoreMessages(messages []Message, weights []int) [
 				s.IsError = true
 				importance = 0.8
 			}
-		case "tool":
+		case msg.Role == "tool":
 			s.IsToolResult = true
 			if s.Age < 5 {
 				importance = 0.7
@@ -671,7 +640,7 @@ func (cp *ConversationPruner) scoreMessages(messages []Message, weights []int) [
 				s.IsError = true
 				importance = 0.8
 			}
-		case "assistant":
+		case msg.Role == "assistant":
 			importance = 0.5
 			if len(msg.ToolCalls) > 0 {
 				s.HasToolCalls = true
@@ -702,6 +671,10 @@ func (cp *ConversationPruner) scoreMessages(messages []Message, weights []int) [
 // level via the explicit "keep last N groups" rule).
 func (cp *ConversationPruner) scoreSingleMessage(msg Message) float64 {
 	if msg.Role == "system" {
+		return 1.0
+	}
+	// A summary is the only remaining record of the span it replaced.
+	if isCompactionSummaryMessage(msg) {
 		return 1.0
 	}
 	importance := 0.5

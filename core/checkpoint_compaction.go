@@ -6,13 +6,14 @@ import (
 	"time"
 )
 
-// isCheckpointSummary reports whether a message was inserted by a prior
-// compaction pass. Synthetic summaries use role "user" so the strict-chat-
-// template guard in BuildCheckpointCompactedMessages doesn't preserve them
-// as if they were original user turns — otherwise re-application would
-// duplicate the summary at the head of the new range.
+// isCheckpointSummary reports whether a message is a synthetic user-role
+// summary inserted by a prior compaction pass. Synthetic summaries use role
+// "user" so the strict-chat-template guard in BuildCheckpointCompactedMessages
+// doesn't preserve them as if they were original user turns — otherwise
+// re-application would duplicate the summary at the head of the new range.
+// The content header covers summaries loaded from disk, where Meta is lost.
 func isCheckpointSummary(m Message) bool {
-	return m.Role == "user" && m.Meta != nil && m.Meta[MetaKeyCheckpoint] == "true"
+	return m.Role == "user" && isCompactionSummaryMessage(m)
 }
 
 // cloneMessage deep-copies a message including its Meta map, so consumers

@@ -220,11 +220,12 @@ func (ch *ConversationHandler) runLoop(ctx context.Context, query string, debugN
 		//      the model summarizes in a request that continues the live one
 		//      (cached prefix), settling near its target; the options below
 		//      run only when that pass fails or does not settle under the trigger.
-		//   1. Pruner — if Options.Pruner was provided, its configured strategy
-		//      (adaptive by default) handles everything end-to-end.
-		//   2. LLM summary — if Options.LLMSummarizer was provided, compress
+		//   1. LLM summary — if Options.LLMSummarizer was provided, compress
 		//      older middle history into a single durable summary; fall back to
-		//      rule-based Compact if still over the trigger.
+		//      rule-based Compact if still over the trigger. Runs ahead of the
+		//      pruner so the dropped span keeps a recap.
+		//   2. Pruner — if Options.Pruner was provided, its configured strategy
+		//      (adaptive by default) handles everything end-to-end.
 		//   3. Compact — seed's built-in rule-based pipeline (checkpoint drop /
 		//      turn drop / emergency truncate).
 		triggerLimit := int(float64(contextSize) * ch.agent.triggerFractionOrDefault())
@@ -271,21 +272,12 @@ func (ch *ConversationHandler) runLoop(ctx context.Context, query string, debugN
 
 			switch {
 			case continued:
-			case ch.agent.pruner != nil:
-				messages = ch.agent.pruner.Prune(ctx, messages, tokenEstimate, contextSize, PruneCallOptions{
-					Optimizer:     ch.agent.optimizer,
-					Summarizer:    ch.agent.llmSummarizer,
-					ArtifactBlock: ch.agent.compactionArtifacts,
-					Provider:      ch.agent.provider.Info().Model,
-					IsAgenticFlow: true,
-					EstimateFn: func(msgs []Message) int {
-						return ch.agent.provider.EstimateTokens(&ChatRequest{Messages: msgs, Tools: ch.agent.executor.GetTools()})
-					},
-					TargetTokens: prunerSettleTarget,
-				})
-				strategy = "pruner_" + string(ch.agent.pruner.Strategy())
-
 			case ch.agent.llmSummarizer != nil:
+				// The LLM summarizer runs ahead of the pruner: a summary keeps
+				// a recap of the dropped span, while the pruner's adaptive path
+				// only summarizes above 0.80 usage and otherwise drops history
+				// by importance with no recap — and that path sits above the
+				// proactive trigger, so the pruner would silently win.
 				r := CompactWithLLMSummary(ctx, messages, ch.agent.llmSummarizer, StructuralOptions{
 					ArtifactBlock:    ch.agent.compactionArtifacts,
 					RecentTailTokens: contextSize / 6,
@@ -310,6 +302,20 @@ func (ch *ConversationHandler) runLoop(ctx context.Context, query string, debugN
 						}
 					}
 				}
+
+			case ch.agent.pruner != nil:
+				messages = ch.agent.pruner.Prune(ctx, messages, tokenEstimate, contextSize, PruneCallOptions{
+					Optimizer:     ch.agent.optimizer,
+					Summarizer:    ch.agent.llmSummarizer,
+					ArtifactBlock: ch.agent.compactionArtifacts,
+					Provider:      ch.agent.provider.Info().Model,
+					IsAgenticFlow: true,
+					EstimateFn: func(msgs []Message) int {
+						return ch.agent.provider.EstimateTokens(&ChatRequest{Messages: msgs, Tools: ch.agent.executor.GetTools()})
+					},
+					TargetTokens: prunerSettleTarget,
+				})
+				strategy = "pruner_" + string(ch.agent.pruner.Strategy())
 
 			default:
 				// Progressive pipeline — substitute then mask before drops.

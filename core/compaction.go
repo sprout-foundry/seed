@@ -557,7 +557,7 @@ func DropOldestCheckpointSummaries(messages []Message, targetTokens int) []Messa
 func compactionAnchorRange(messages []Message) (start, end int) {
 	start = -1
 	for i, m := range messages {
-		if m.Role == "user" && !isCheckpointSummary(m) {
+		if m.Role == "user" && !isCompactionSummaryMessage(m) {
 			start = i
 			break
 		}
@@ -566,7 +566,10 @@ func compactionAnchorRange(messages []Message) (start, end int) {
 		return 0, 0
 	}
 	end = start + 1
-	if end < len(messages) && messages[end].Role == "assistant" && len(messages[end].ToolCalls) == 0 {
+	if end < len(messages) &&
+		messages[end].Role == "assistant" &&
+		len(messages[end].ToolCalls) == 0 &&
+		!isCompactionSummaryMessage(messages[end]) {
 		end++
 	}
 	return start, end
@@ -678,7 +681,7 @@ func dropOldestCheckpointSummaries(messages []Message, recentToKeep int, estimat
 			if anchorProtects(i, anchorStart, anchorEnd) {
 				continue
 			}
-			if msgs[i].Meta != nil && msgs[i].Meta[MetaKeyCheckpoint] == "true" {
+			if isCompactionSummaryMessage(msgs[i]) {
 				dropIdx = i
 				break
 			}
