@@ -188,6 +188,8 @@ func compactLayered(ctx context.Context, messages []Message, anchorEnd, recentSt
 var compactionSummaryHeaders = []string{
 	"Compacted earlier conversation state:",
 	"Compacted earlier conversation state (",
+	// Legacy header: summaries written before the layered body adopted the
+	// canonical prefix still load from disk with this marker.
 	"[Context compaction — layered summary]",
 }
 
@@ -423,7 +425,7 @@ func mergeLayeredSummaries(brief, summary, detailed string, totalMiddle int) str
 	}
 
 	var b strings.Builder
-	b.WriteString("[Context compaction — layered summary]\n\n")
+	b.WriteString("Compacted earlier conversation state (layered summary):\n\n")
 
 	if brief != "" {
 		b.WriteString("### Earlier activities (brief)\n")

@@ -145,9 +145,14 @@ func Compact(messages []Message, tokenLimit int) CompactionResult {
 //   - **Phase 0b — Iterative observation masking.** Mask the oldest big
 //     consumed tool result with a placeholder, one at a time. Honors the
 //     observationMaskKeepLast window. Skipped if MaskNameFn is nil.
-//   - **Phase 1 — Drop oldest checkpoint summaries.** Existing pipeline.
-//   - **Phase 1.5 — Drop oldest raw turns.** Existing pipeline.
-//   - **Phase 2 — Emergency truncate.** Existing pipeline.
+//   - **Phase 1 — Drop oldest checkpoint summaries.** Speculative: kept
+//     only when it alone settles the pass. If it does not, the
+//     summary-dropped slice is discarded so a recap is never sacrificed
+//     for nothing.
+//   - **Phase 1.5 — Drop oldest raw turns.** Runs on the original messages
+//     (summaries intact) when Phase 1 did not settle.
+//   - **Phase 2 — Emergency truncate.** Resumes from the turn-dropped
+//     slice, dropping the summaries Phase 1 could not use.
 //
 // Why this order: Phase 0 preserves *raw recoverable* context (the model
 // can still refer back to the summary, which carries a revision pointer
@@ -241,6 +246,13 @@ func CompactWith(in CompactInputs) CompactionResult {
 	// for consistency — otherwise a wildly-different provider estimate (e.g.
 	// a mock pinned to ContextSize+) would prevent the early exit even
 	// after drops succeeded.
+	//
+	// Phase 1 is speculative: a summary that cannot settle the pass is a
+	// recap lost for nothing. So when dropping summaries alone does not
+	// reach the target, the summary-dropped slice is discarded and Phase 1.5
+	// runs on the ORIGINAL messages with the summaries intact. Only when
+	// dropping raw turns also fails does the cascade resume from the
+	// summary-dropped slice.
 	dropped := dropOldestCheckpointSummaries(messages, in.RecentTailTokens, estimate, targetTokens)
 
 	if roughTokens(dropped) <= targetTokens {
@@ -253,8 +265,8 @@ func CompactWith(in CompactInputs) CompactionResult {
 		}
 	}
 
-	// Phase 1.5: Try dropping oldest turns to free space.
-	turnDropped := dropOldestTurns(dropped, in.RecentTailTokens, estimate, targetTokens)
+	// Phase 1.5: Try dropping oldest turns to free space, summaries kept.
+	turnDropped := dropOldestTurns(messages, in.RecentTailTokens, estimate, targetTokens)
 
 	if roughTokens(turnDropped) <= targetTokens {
 		strategies = append(strategies, "tool_trim")
@@ -266,8 +278,19 @@ func CompactWith(in CompactInputs) CompactionResult {
 		}
 	}
 
-	// Phase 2: Emergency truncation on the already-dropped messages.
-	result, droppedMsgs := emergencyTruncateWithTarget(turnDropped, tokenLimit, targetTokens, in.RecentTailTokens, estimate)
+	// Phase 2: Emergency truncation on the turn-dropped slice, now also
+	// dropping the summaries that could not settle Phase 1.
+	summaryDropped := dropOldestCheckpointSummaries(turnDropped, in.RecentTailTokens, estimate, targetTokens)
+	if len(summaryDropped) < len(turnDropped) && roughTokens(summaryDropped) <= targetTokens {
+		strategies = append(strategies, "checkpoint_drop")
+		return CompactionResult{
+			Messages:     summaryDropped,
+			Strategy:     joinStrategies(strategies),
+			TokensBefore: tokensBefore,
+			TokensAfter:  estimate(summaryDropped),
+		}
+	}
+	result, droppedMsgs := emergencyTruncateWithTarget(summaryDropped, tokenLimit, targetTokens, in.RecentTailTokens, estimate)
 	if droppedMsgs {
 		strategies = append(strategies, "emergency")
 	} else {

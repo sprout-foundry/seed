@@ -246,3 +246,51 @@ func TestProcessQuery_ContextOverflowPersistsFailsFast(t *testing.T) {
 		t.Errorf("expected exactly 2 provider calls (overflow + recovery retry, then overflow again), got %d", provider.calls)
 	}
 }
+
+// A configured compaction trigger lower than the derived recovery target is
+// the tighter bound: recovery must settle at or below the trigger instead of
+// leaving the retried slice above it.
+func TestOverflowRecoveryHonorsConfiguredTrigger(t *testing.T) {
+	provider := &overflowRecoveryProvider{
+		info: ProviderInfo{Model: "test", ContextSize: 20000},
+		resp: &ChatResponse{
+			Choices: []ChatChoice{{Message: Message{Role: "assistant", Content: "ok"}, FinishReason: "stop"}},
+		},
+	}
+	a, err := NewAgent(Options{
+		Provider:                  provider,
+		Executor:                  &mockExecutor{},
+		CompactionTriggerFraction: 0.50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := &ConversationHandler{agent: a}
+
+	msgs := make([]Message, 0, 40)
+	for i := 0; i < 20; i++ {
+		msgs = append(msgs,
+			Message{Role: "user", Content: strings.Repeat("y", 1000)},
+			Message{Role: "assistant", Content: strings.Repeat("x", 1000)},
+		)
+	}
+	req := &ChatRequest{Messages: msgs}
+	if before := roughTokens(msgs); before <= 10000 {
+		t.Fatalf("fixture must start above the configured trigger limit 10000, got %d", before)
+	}
+	// The fixture sits below the unclamped recovery target (20000 × 0.70 ×
+	// 0.85 = 11900), so without the trigger clamp recovery would early-exit
+	// and return false.
+	if before := roughTokens(msgs); before > 11900 {
+		t.Fatalf("fixture must sit below the unclamped recovery target 11900, got %d", before)
+	}
+	if !ch.tryContextOverflowRecovery(req) {
+		t.Fatal("expected recovery compaction to run")
+	}
+	if got := roughTokens(req.Messages); got > 10000 {
+		t.Errorf("recovery settled at %d, above the configured trigger limit 10000", got)
+	}
+	if len(req.Messages) >= len(msgs) {
+		t.Errorf("expected recovery to drop messages, got %d (was %d)", len(req.Messages), len(msgs))
+	}
+}

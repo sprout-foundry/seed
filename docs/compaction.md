@@ -41,15 +41,16 @@ prepared messages (system + body, post-Phase-0)
         │
         │  Conversation loop:
         │    if estimate(prepared) > trigger × ContextSize:
-        │      Phase 1 → CompactWith() drops summaries
-        │      Phase 1.5 → drops oldest turns
+        │      Phase 1 → CompactWith() drops summaries (if they settle)
+        │      Phase 1.5 → drops oldest turns (summaries kept)
         │      Phase 2 → emergency truncate
         ▼
 final ChatRequest.Messages
         │
         │  If provider returns ContextOverflowError:
         │    tryContextOverflowRecovery() runs CompactWith() with
-        │    target = recoveryCompactionTargetFraction (0.70).
+        │    target = min(recoveryCompactionTargetFraction-derived,
+        │               configured trigger).
         │    Retry with the slimmer slice.
         ▼
 provider call (success)
@@ -118,6 +119,15 @@ Two rules keep repeated compaction from compounding its own loss:
    summaries are already present the middle is consolidated in a single
    pass (the merge-into-an-anchor shape) rather than split into three
    layers that would each re-narrate the carried blocks.
+
+Every summary body opens with the canonical
+`Compacted earlier conversation state:` prefix (layered bodies use
+`Compacted earlier conversation state (layered summary):`). Because
+`Message.Meta` is not serialized, that prefix is also how a summary
+loaded from disk is recognized as a compaction artifact and carried
+forward instead of re-summarized. The legacy
+`[Context compaction — layered summary]` prefix is still recognized on
+load.
 
 ### Artifact records
 
@@ -263,7 +273,8 @@ The settle target is `trigger − 5%` of the window: enough growth room
 for a few tool-heavy iterations, no more — drop-based settling is lossy,
 so tighten only as far as the thrash fix requires. The overflow-recovery
 path keeps its own more aggressive target (`recoveryCompactionTargetFraction`)
-unchanged.
+clamped to the configured trigger when that sits lower, so a recovery pass
+never lands above the trigger and re-fires proactive compaction.
 
 **Known corner — short-but-fat histories.** Settle can only drop outside
 the protected recent window. A conversation with ≤ `recentMessagesToKeep+1`
@@ -278,13 +289,21 @@ drops.
 - Removes oldest checkpoint summary messages
   (`Meta["checkpoint"]="true"`) outside the recent boundary (last 24
   messages)
+- Speculative: the summary-dropped slice is kept only when dropping
+  summaries alone settles the pass. Otherwise the slice is discarded so
+  a recap is not sacrificed for nothing.
 - Strategy label: `"checkpoint_drop"`
 
 ### Phase 1.5 — Drop Oldest Turns
 - Drops complete (user + assistant + tool chain) turns oldest-first
+- Runs on the original messages with summaries intact when Phase 1 did
+  not settle, so raw turns go before a summary does.
 - Strategy label: `"tool_trim"`
 
 ### Phase 2 — Emergency Truncation
+- Resumes from the turn-dropped slice after dropping any summaries that
+  could not settle Phase 1; the recent-tail boundary is re-derived on
+  that shorter slice.
 - Trims tool results to 1500 chars (head 750 + tail 500)
 - Trims older user/assistant messages to 1200 chars (head 600 + tail
   400)

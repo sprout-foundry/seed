@@ -1645,8 +1645,8 @@ func RebaseCheckpoints(state *State, survivorOf map[int]int) {
 
 // buildCompactInputsWithTarget is buildCompactInputs with an explicit
 // compaction target override. The proactive loop passes its settle target
-// (below the trigger) so a pass actually settles; the recovery path passes 0
-// and keeps the historical derived target.
+// (below the trigger) so a pass actually settles; the recovery path passes
+// the tighter of its derived target and the configured trigger limit.
 func (ch *ConversationHandler) buildCompactInputsWithTarget(messages []Message, tokenLimit, targetTokens int) CompactInputs {
 	provider := ch.agent.provider
 	tools := ch.agent.executor.GetTools()
@@ -1679,7 +1679,10 @@ func (ch *ConversationHandler) buildCompactInputsWithTarget(messages []Message, 
 // The recovery target is tighter than the proactive trigger
 // (recoveryCompactionTargetFraction, default 0.70) so the retried request has
 // clear headroom for both the response budget and the difference between our
-// rough token estimator and the provider's actual tokenizer.
+// rough token estimator and the provider's actual tokenizer. It is also
+// clamped to the configured compaction trigger when that sits lower, so the
+// retried slice never lands above the trigger and re-fires proactive
+// compaction on the next iteration.
 func (ch *ConversationHandler) tryContextOverflowRecovery(req *ChatRequest) bool {
 	if req == nil || len(req.Messages) == 0 {
 		return false
@@ -1693,12 +1696,19 @@ func (ch *ConversationHandler) tryContextOverflowRecovery(req *ChatRequest) bool
 	// so passing contextSize * recoveryCompactionTargetFraction as the limit
 	// yields a final target of roughly 0.7 * 0.85 * contextSize estimated tokens.
 	recoveryLimit := int(float64(contextSize) * recoveryCompactionTargetFraction)
+	// A configured trigger below the derived target is the tighter bound: a
+	// recovery that settles above it leaves the next iteration over the
+	// proactive trigger, which then re-fires compaction on the retried slice.
+	target := int(float64(recoveryLimit) * emergencyTargetFraction)
+	if trigger := int(float64(contextSize) * ch.agent.triggerFractionOrDefault()); trigger < target {
+		target = trigger
+	}
 	before := len(req.Messages)
 	// Recovery uses the drop-based pipeline only: buildCompactInputs omits
 	// Checkpoints, so no substitution runs here. Phase 0a already ran in
 	// prepareMessages when the proactive trigger fired — this pass only
 	// drops (oldest summaries, then turns, then truncate).
-	result := CompactWith(ch.buildCompactInputs(req.Messages, recoveryLimit))
+	result := CompactWith(ch.buildCompactInputsWithTarget(req.Messages, recoveryLimit, target))
 	if result.Strategy == "none" || len(result.Messages) >= before {
 		// Nothing was actually dropped — compaction has bottomed out.
 		return false
