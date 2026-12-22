@@ -363,9 +363,23 @@ func (r *ToolRegistry) runWithTimeout(ctx context.Context, name string, args map
 		}
 		return res.text, res.images, nil
 	case <-execCtx.Done():
+		// Give a cooperative handler a moment to unwind before the turn moves
+		// on: an interactive tool restores the terminal in its deferred
+		// cleanup, and the caller's next reader must not take stdin first.
+		// A handler that ignores ctx is abandoned once the grace runs out.
+		grace := time.NewTimer(handlerCancelGrace)
+		defer grace.Stop()
+		select {
+		case <-ch:
+		case <-grace.C:
+		}
 		return "", nil, fmt.Errorf("tool execution timed out after %v", timeout)
 	}
 }
+
+// handlerCancelGrace bounds how long runWithTimeout waits for a handler to
+// return after its context ends.
+const handlerCancelGrace = 2 * time.Second
 
 // recordEnd is retained for internal bookkeeping but no longer publishes a
 // tool_end event — the chat loop (see conversation.go around executor.Execute)

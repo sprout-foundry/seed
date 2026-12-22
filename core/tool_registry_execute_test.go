@@ -340,3 +340,48 @@ func TestDefaults(t *testing.T) {
 		t.Errorf("expected defaults: timeout=%v size=%d", reg.defaultTimeout, reg.maxResultSize)
 	}
 }
+
+// A handler that honours cancellation finishes its cleanup before Execute
+// returns, so the caller never races a tool still restoring shared state.
+func TestTimeout_WaitsForCooperativeHandlerCleanup(t *testing.T) {
+	reg := NewToolRegistry(ToolRegistryOptions{DefaultTimeout: 20 * time.Millisecond})
+	var cleanedUp atomic.Bool
+	reg.Register(ToolConfig{
+		Name: "prompt", Handler: func(ctx context.Context, args map[string]interface{}) (string, error) {
+			defer func() {
+				time.Sleep(50 * time.Millisecond)
+				cleanedUp.Store(true)
+			}()
+			<-ctx.Done()
+			return "", ctx.Err()
+		},
+	})
+	results := reg.Execute(context.Background(), []ToolCall{{ID: "c1", Type: "function", Function: ToolCallFunction{Name: "prompt", Arguments: "{}"}}})
+	if len(results) != 1 || !strings.Contains(results[0].Content, "timed out") {
+		t.Fatalf("expected timeout, got: %+v", results)
+	}
+	if !cleanedUp.Load() {
+		t.Error("Execute returned before the handler's cleanup ran")
+	}
+}
+
+// A handler that ignores cancellation is abandoned after the grace period.
+func TestTimeout_AbandonsHandlerIgnoringCancel(t *testing.T) {
+	reg := NewToolRegistry(ToolRegistryOptions{DefaultTimeout: 20 * time.Millisecond})
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	reg.Register(ToolConfig{
+		Name: "stuck", Handler: func(ctx context.Context, args map[string]interface{}) (string, error) {
+			<-block
+			return "", nil
+		},
+	})
+	start := time.Now()
+	results := reg.Execute(context.Background(), []ToolCall{{ID: "c1", Type: "function", Function: ToolCallFunction{Name: "stuck", Arguments: "{}"}}})
+	if !strings.Contains(results[0].Content, "timed out") {
+		t.Fatalf("expected timeout, got: %q", results[0].Content)
+	}
+	if elapsed := time.Since(start); elapsed > handlerCancelGrace+2*time.Second {
+		t.Errorf("Execute blocked %v on a handler ignoring ctx", elapsed)
+	}
+}
