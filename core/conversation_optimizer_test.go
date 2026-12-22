@@ -956,3 +956,40 @@ func TestMaskedPlainResultHasNoLocations(t *testing.T) {
 		t.Errorf("a result without file:line hits keeps only the header: %q", got)
 	}
 }
+
+func TestConversationOptimizer_FileReadDedup_DropsStubbedImages(t *testing.T) {
+	opt := NewConversationOptimizer(ConversationOptimizerOptions{
+		Enabled: true,
+		KnownToolFn: func(name string) ToolCategory {
+			if name == "read_file" {
+				return ToolCategoryFileRead
+			}
+			return ToolCategoryUnknown
+		},
+	})
+
+	img := []ImageData{{Base64: "aGVsbG8=", Type: "image/png"}}
+	messages := []Message{
+		{Role: "user", Content: "look at shot.png twice"},
+		{Role: "assistant", ToolCalls: []ToolCall{
+			{ID: "c1", Function: ToolCallFunction{Name: "read_file", Arguments: `{"path":"shot.png"}`}},
+		}},
+		{Role: "tool", Content: "[image: shot.png attached]", ToolCallID: "c1", Images: img},
+		{Role: "assistant", ToolCalls: []ToolCall{
+			{ID: "c2", Function: ToolCallFunction{Name: "read_file", Arguments: `{"path":"shot.png"}`}},
+		}},
+		{Role: "tool", Content: "[image: shot.png attached]", ToolCallID: "c2", Images: img},
+	}
+
+	result := opt.OptimizeConversation(messages)
+
+	if !strings.Contains(result[2].Content, "[Earlier file read:") {
+		t.Fatalf("first read should be stubbed, got %q", result[2].Content)
+	}
+	if len(result[2].Images) != 0 {
+		t.Errorf("stubbed read still carries %d image(s); the later read already has them", len(result[2].Images))
+	}
+	if len(result[4].Images) != 1 {
+		t.Errorf("latest read must keep its image, got %d", len(result[4].Images))
+	}
+}

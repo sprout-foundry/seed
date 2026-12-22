@@ -187,8 +187,12 @@ func (opt *ConversationOptimizer) optimize(messages []Message, opts OptimizeOpti
 			records, ok := byFile[contentHash]
 			if ok {
 				for _, rec := range records {
-					if messages[rec.index].Content != fmt.Sprintf("[Earlier file read: %s]", m.filePath) {
+					// The stub stands in for the whole earlier read, pixels
+					// included: the later read carries the same image.
+					if messages[rec.index].Content != fmt.Sprintf("[Earlier file read: %s]", m.filePath) ||
+						len(messages[rec.index].Images) > 0 {
 						messages[rec.index].Content = fmt.Sprintf("[Earlier file read: %s]", m.filePath)
+						messages[rec.index].Images = nil
 						dedupChanged = true
 					}
 				}

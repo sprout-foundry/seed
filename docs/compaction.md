@@ -426,7 +426,8 @@ masking pass is gated separately and runs only as part of Phase 0b.
 
 ### File-read dedup
 - Tracks file reads by path; replaces earlier reads with identical
-  content (SHA-256 hash comparison) with `[Earlier file read: path]`
+  content (SHA-256 hash comparison) with `[Earlier file read: path]`;
+  the stub also drops the earlier read's attached images
 - Bounded to max 5 records per file per content hash
 
 ### Shell-command dedup
