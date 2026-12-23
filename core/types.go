@@ -13,6 +13,13 @@ const MetaKeyCheckpoint = "checkpoint"
 // shift under compaction. Never serialized (Meta is json:"-").
 const MetaKeyMsgID = "msg.id"
 
+// MetaKeyTransient is set ("true") on the request copies of one-shot loop
+// messages (nudges, retries, drained steers) that are sent once and never
+// enter history. A provider with a prompt cache can keep them out of the
+// cached prefix: the next request repeats everything before them but not
+// them. Never serialized (Meta is json:"-").
+const MetaKeyTransient = "transient"
+
 // Tool status values for the Message.Status field. Set by an Executor on
 // the Message returned for a tool call; read by the chat loop when it
 // publishes the EventTypeToolEnd event so consumers (CLI tool log, WebUI

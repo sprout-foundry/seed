@@ -1603,6 +1603,9 @@ func IsTransientUserMessage(m Message) bool {
 	if m.Role != "user" {
 		return false
 	}
+	if m.Meta[MetaKeyTransient] == "true" {
+		return true
+	}
 	switch strings.TrimSpace(m.Content) {
 	case "Please continue your response from where you left off.",
 		"Please continue.",

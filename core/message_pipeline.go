@@ -66,10 +66,16 @@ func (ch *ConversationHandler) prepareMessages() []Message {
 
 	// Append transient messages (one-shot, then discard)
 	ch.transientMu.Lock()
-	if len(ch.transientMsgs) > 0 {
-		allMessages = append(allMessages, ch.transientMsgs...)
-		ch.transientMsgs = nil
+	for _, msg := range ch.transientMsgs {
+		meta := make(map[string]string, len(msg.Meta)+1)
+		for k, v := range msg.Meta {
+			meta[k] = v
+		}
+		meta[MetaKeyTransient] = "true"
+		msg.Meta = meta
+		allMessages = append(allMessages, msg)
 	}
+	ch.transientMsgs = nil
 	ch.transientMu.Unlock()
 
 	// Collapse multiple system messages into one at the front
